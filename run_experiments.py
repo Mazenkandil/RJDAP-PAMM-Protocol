@@ -2,7 +2,10 @@
 Runs the Phase 2 test scenarios: 1 server + 4 workers per run, N runs each,
 with pcap capture, metrics collection and automatic acceptance checks.
 
-  baseline | crash | loss | delay | loss_sweep | all
+  baseline | crash | loss | delay | loss_sweep | compare | all
+
+"compare" repeats the scenarios with a simple version of the protocol (one task at a
+time, fixed 1 s timeout, fixed heartbeat), plus the delay test with a fixed window of 4.
 
 --mode sim (default) uses the seeded impairment in netsim.py and works anywhere;
 --mode netem uses real tc/netem on Linux (needs root, see netem_commands.txt).
@@ -34,6 +37,9 @@ SCENARIOS = {
     "loss":     {"loss": 0.10, "server_delay_ms": 0},
     "delay":    {"loss": 0.0, "server_delay_ms": 150},
 }
+SIMPLE = {"window": 1, "max_window": 1, "fixed": True}
+COMPARE = {f"simple_{name}": {**p, **SIMPLE} for name, p in SCENARIOS.items()}
+COMPARE["window4_delay"] = {**SCENARIOS["delay"], "window": 4, "max_window": 4}
 SWEEP_LOSSES = [0.0, 0.02, 0.05, 0.10, 0.15, 0.20]
 
 SUMMARY_METRICS = [
@@ -41,7 +47,7 @@ SUMMARY_METRICS = [
     "worker_idle_time_ms", "worker_idle_time_ms_mean", "duplicate_executions", "cached_resends",
     "retransmitted_dispatches", "result_retransmissions", "task_timeouts",
     "workers_declared_dead", "stale_epoch_nacks", "max_attempt", "mean_rtt_ms",
-    "hb_interval_ms_final_mean", "server_datagrams_sent",
+    "hb_interval_ms_final_mean", "server_datagrams_sent", "largest_window_used",
 ]
 
 
@@ -119,8 +125,12 @@ def run_once(params, run_dir, seed, args, capture_tool):
 
     server_cmd = [PY, "-u", os.path.join(HERE, "server.py"), "--port", str(args.port),
                   "--tasks", str(args.tasks), "--min-workers", str(args.workers),
-                  "--window", str(args.window), "--outdir", run_dir, "--seed", str(seed),
+                  "--window", str(params.get("window", args.window)),
+                  "--max-window", str(params.get("max_window", args.max_window)), "--outdir", run_dir, "--seed", str(seed),
                   "--sim-loss", str(loss), "--sim-delay-ms", str(sdelay)]
+    fixed = params.get("fixed", False)
+    if fixed:
+        server_cmd.append("--fixed-rto")
     server = subprocess.Popen(server_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, bufsize=1)
     time.sleep(0.4)
@@ -129,7 +139,7 @@ def run_once(params, run_dir, seed, args, capture_tool):
         workers[i] = subprocess.Popen(
             [PY, "-u", os.path.join(HERE, "worker.py"), "--label", str(i), "--port", str(args.port),
              "--outdir", run_dir, "--seed", str(seed * 100 + i), "--idle-exit", "2.5",
-             "--sim-loss", str(loss)],
+             "--sim-loss", str(loss)] + (["--fixed-rto", "--fixed-heartbeat"] if fixed else []),
             stdout=subprocess.DEVNULL, stderr=open(os.path.join(run_dir, f"worker_{i}.stderr"), "w"))
 
     kill_info = {}
@@ -211,6 +221,7 @@ def collect(run_dir, params, seed, server_rc, worker_rc, kill_info, args):
         "stale_epoch_nacks": c.get("nack_stale_epoch", 0),
         "incorrect_results": c.get("incorrect_results", 0),
         "max_attempt": sm["max_attempt"],
+        "largest_window_used": sm["largest_window_used"],
         "mean_rtt_ms": round(statistics.mean(rtts), 2) if rtts else "",
         "hb_interval_ms_final_mean": round(statistics.mean(hbs), 1) if hbs else "",
         "server_datagrams_sent": c.get("datagrams_sent", 0),
@@ -239,6 +250,7 @@ def killed_worker_id(run_dir):
 
 
 def accept(name, row, tasks):
+    name = name.split("_")[-1]              # simple_loss is judged like loss
     checks = [("100% of tasks committed", row["tasks_committed"] == tasks and row["completed"] == 1),
               ("no result counted twice (double_commits == 0)", row["double_commits"] == 0),
               ("every committed result correct", row["incorrect_results"] == 0)]
@@ -310,7 +322,7 @@ def run_scenario(name, params, args, capture_tool):
     write_csv(os.path.join(sdir, "summary.csv"), summarise(rows))
     write_csv(os.path.join(args.out, "all_runs.csv"), rows, append=True)
     header = [f"scenario={name} params={json.dumps(params)} mode={args.mode} tasks={args.tasks} "
-              f"workers={args.workers} window={args.window} base_seed={args.seed}",
+              f"workers={args.workers} window={args.window}-{args.max_window} base_seed={args.seed}",
               f"python={platform.python_version()} os={platform.platform()}",
               f"netem: {netem_commands(params, args.iface, args.port) if args.mode == 'netem' else 'n/a (sim mode)'}",
               f"OVERALL: {'PASS' if all_ok else 'FAIL'}", ""]
@@ -323,7 +335,7 @@ def run_scenario(name, params, args, capture_tool):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scenario", default="all",
-                    choices=list(SCENARIOS) + ["loss_sweep", "all", "required"])
+                    choices=list(SCENARIOS) + ["loss_sweep", "compare", "all", "required"])
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--mode", choices=["sim", "netem"], default="sim")
@@ -331,6 +343,7 @@ def main():
     ap.add_argument("--tasks", type=int, default=1000)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--window", type=int, default=4)
+    ap.add_argument("--max-window", type=int, default=16)
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--kill-at", type=float, default=0.25, help="crash scenario: kill at this fraction")
     ap.add_argument("--pcap-runs", type=int, default=2, help="capture a pcap for the first N runs")
@@ -355,10 +368,13 @@ def main():
     if args.scenario in ("all", "loss_sweep"):
         todo += [(f"loss_{int(p * 100):02d}", {"loss": p, "server_delay_ms": 0}) for p in SWEEP_LOSSES]
 
+    if args.scenario in ("all", "compare"):
+        todo += list(COMPARE.items())
+
     results = {name: run_scenario(name, params, args, capture_tool) for name, params in todo}
     print("\n=== overall")
     for name, ok in results.items():
-        print(f"  {name:<10} {'PASS' if ok else 'FAIL'}")
+        print(f"  {name:<15} {'PASS' if ok else 'FAIL'}")
     return 0 if all(results.values()) else 1
 
 

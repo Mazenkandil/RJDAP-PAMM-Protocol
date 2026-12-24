@@ -39,11 +39,12 @@ class Worker:
         self.server = (args.server, args.port)
 
         self.wid, self.epoch = 0, 0
-        self.rtt = P.RttEstimator(RTO_INIT, RTO_MIN, RTO_MAX)
-        self.hb = P.AdaptiveHeartbeat()
+        self.rtt = P.RttEstimator(RTO_INIT, RTO_MIN, RTO_MAX, args.fixed_rto)
+        self.hb = P.AdaptiveHeartbeat(args.fixed_heartbeat)
         self.hb_seq = 0
         self.hb_next = 0.0
         self.hb_outstanding = {}            # seq -> send time
+        self.hb_changes = 1                 # history entries while the server was still answering
         self.cache = {}                     # task_id -> result payload
         self.pending = {}                   # results still waiting for an ACK
         self.reasm = P.Reassembler()
@@ -176,6 +177,7 @@ class Worker:
         old = self.hb.interval
         self.hb.on_ack(r, self.rtt)          # compare against the estimate before this sample
         self.rtt.sample(r)
+        self.hb_changes = len(self.hb.history)
         self.m["hb_acked"] += 1
         if self.hb.interval != old:
             self.log.debug(f"HB interval {old * 1000:.0f} -> {self.hb.interval * 1000:.0f} ms "
@@ -263,6 +265,7 @@ class Worker:
     def write_metrics(self):
         active = ((self.t_last_work or time.time()) - self.t_registered) if self.t_registered else 0.0
         compute_ms = self.compute_s * 1000
+        intervals = [round(x * 1000) for x in self.hb.history[:self.hb_changes]]
         metrics = {
             "label": self.args.label,
             "worker_id": self.wid,
@@ -280,10 +283,10 @@ class Worker:
             "rttvar_ms": round(self.rtt.rttvar * 1000, 2) if self.rtt.rttvar else None,
             "mean_rtt_ms": round(self.rtt.mean * 1000, 2) if self.rtt.mean else None,
             "final_rto_ms": round(self.rtt.rto * 1000, 1),
-            "hb_interval_ms_history": [round(x * 1000) for x in self.hb.history],
-            "hb_interval_ms_min": round(min(self.hb.history) * 1000),
-            "hb_interval_ms_max": round(max(self.hb.history) * 1000),
-            "hb_interval_ms_final": round(self.hb.interval * 1000),
+            "hb_interval_ms_history": intervals,
+            "hb_interval_ms_min": min(intervals),
+            "hb_interval_ms_max": max(intervals),
+            "hb_interval_ms_final": intervals[-1],
             "sim_dropped": getattr(self.sock, "dropped", 0),
             "counters": dict(self.m),
         }
@@ -303,6 +306,8 @@ def parse_args(argv=None):
     ap.add_argument("--outdir", default=os.path.join(HERE, "logs"))
     ap.add_argument("--idle-exit", type=float, default=3.0,
                     help="exit after this many seconds without any server message")
+    ap.add_argument("--fixed-rto", action="store_true", help="comparison runs: always start from a 1 s timeout")
+    ap.add_argument("--fixed-heartbeat", action="store_true", help="comparison runs: stay at 500 ms")
     ap.add_argument("--seed", type=int, default=None, help="seed for the simulated impairments")
     ap.add_argument("--sim-loss", type=float, default=0.0)
     ap.add_argument("--sim-delay-ms", type=float, default=0.0)

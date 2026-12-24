@@ -174,14 +174,16 @@ def unpack_nack(payload):
 
 class RttEstimator:
     """
-    RFC 6298 style: RTO = SRTT + 4*RTTVAR, clamped, doubled per timeout.
+    RFC 6298 style: RTO = SRTT + max(4*RTTVAR, G), clamped, doubled per timeout.
     Callers decide which samples are safe to feed in.
     """
     ALPHA = 1 / 8
     BETA = 1 / 4
+    G = 0.05            # minimum margin, or a very steady link times out on normal jitter
 
-    def __init__(self, initial_rto=1.0, min_rto=0.2, max_rto=4.0):
+    def __init__(self, initial_rto=1.0, min_rto=0.2, max_rto=4.0, fixed=False):
         self.min_rto, self.max_rto = min_rto, max_rto
+        self.fixed = fixed              # keep the initial RTO (for the comparison runs)
         self.rto = initial_rto
         self.srtt = None
         self.rttvar = None
@@ -194,7 +196,8 @@ class RttEstimator:
         else:
             self.rttvar = (1 - self.BETA) * self.rttvar + self.BETA * abs(self.srtt - r)
             self.srtt = (1 - self.ALPHA) * self.srtt + self.ALPHA * r
-        self.rto = min(max(self.srtt + 4 * self.rttvar, self.min_rto), self.max_rto)
+        if not self.fixed:
+            self.rto = min(max(self.srtt + max(4 * self.rttvar, self.G), self.min_rto), self.max_rto)
         self.samples += 1
         self.total += r
 
@@ -215,20 +218,22 @@ class AdaptiveHeartbeat:
     """
     I_MIN, I_INIT, I_MAX = 0.2, 0.5, 1.0
     GROW, SHRINK, STABLE_NEEDED = 1.25, 0.5, 3
+    MIN_SPIKE = 0.005       # on a very steady link RTTVAR ~ 0, so ignore jumps under 5 ms
 
-    def __init__(self):
+    def __init__(self, fixed=False):
+        self.fixed = fixed
         self.interval = self.I_INIT
         self.stable = 0
         self.history = [self.interval]
 
     def _set(self, value):
         value = round(min(max(value, self.I_MIN), self.I_MAX), 4)
-        if value != self.interval:
+        if value != self.interval and not self.fixed:
             self.interval = value
             self.history.append(value)
 
     def on_ack(self, rtt_sample, est):
-        if est.srtt is not None and est.samples > 1 and rtt_sample > est.srtt + 2 * est.rttvar:
+        if est.srtt is not None and est.samples > 1 and rtt_sample > est.srtt + max(2 * est.rttvar, self.MIN_SPIKE):
             self.stable = 0
             self._set(self.interval * self.SHRINK)
             return
@@ -240,6 +245,40 @@ class AdaptiveHeartbeat:
     def on_miss(self):
         self.stable = 0
         self._set(self.interval * self.SHRINK)
+
+
+class AdaptiveWindow:
+    """
+    How many tasks a worker may hold at once (RFC 5.6). To keep it busy we need
+    enough tasks to cover one unloaded round trip: fastest service time seen
+    divided by the average time between its results, plus two spare.
+    """
+    ALPHA = 1 / 16
+
+    def __init__(self, low=4, high=16):
+        self.low, self.high = low, max(low, high)
+        self.size = low
+        self.largest = low
+        self.min_service = None
+        self.gap = None
+        self.last = None
+        self.count = 0
+
+    def on_service_time(self, s):
+        self.min_service = s if self.min_service is None else min(self.min_service, s)
+
+    def on_result(self, now):
+        if self.last is not None:
+            g = now - self.last
+            self.gap = g if self.gap is None else (1 - self.ALPHA) * self.gap + self.ALPHA * g
+        self.last = now
+        self.count += 1
+        if self.count >= self.size and self.gap and self.min_service:      # once per window
+            self.count = 0
+            target = round(self.min_service / self.gap) + 2
+            step = (target > self.size) - (target < self.size)
+            self.size = min(max(self.size + step, self.low), self.high)
+            self.largest = max(self.largest, self.size)
 
 
 # The server calls a worker dead after 3 intervals of silence; the extra 1.25

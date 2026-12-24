@@ -1,7 +1,7 @@
 """
 RJDAP-PAMM Command Hub (Phase 2).
 
-Registers workers, hands out tasks (window of 4 per worker), retransmits or
+Registers workers, hands out tasks (window of 4-16 per worker), retransmits or
 reassigns on timeout, and commits each result exactly once. See RFC sections 4-5.
 
 Run:  python server.py   (--help for options)
@@ -25,7 +25,7 @@ TASK_RTO_INIT, TASK_RTO_MIN, TASK_RTO_MAX = 1.0, 0.2, 5.0
 
 
 class WorkerRec:
-    def __init__(self, wid, addr, epoch, now):
+    def __init__(self, wid, addr, epoch, now, args):
         self.wid, self.addr, self.epoch = wid, addr, epoch
         self.alive = True
         self.suspect = False           # gets no new tasks until we hear from it again
@@ -34,7 +34,8 @@ class WorkerRec:
         self.last_seen = now
         self.hb_interval = P.AdaptiveHeartbeat.I_INIT
         self.inflight = set()
-        self.rtt = P.RttEstimator(TASK_RTO_INIT, TASK_RTO_MIN, TASK_RTO_MAX)
+        self.rtt = P.RttEstimator(TASK_RTO_INIT, TASK_RTO_MIN, TASK_RTO_MAX, args.fixed_rto)
+        self.window = P.AdaptiveWindow(args.window, args.max_window)
         self.committed = 0
         self.heartbeats = 0
         self.sessions = 1
@@ -165,7 +166,7 @@ class Server:
                 self.pending.popleft()
                 continue
             free = [w for w in self.workers.values()
-                    if w.alive and w.spoken and not w.suspect and len(w.inflight) < self.args.window]
+                    if w.alive and w.spoken and not w.suspect and len(w.inflight) < w.window.size]
             if not free:
                 return
             preferred = [w for w in free if w.wid != task.avoid] or free
@@ -243,7 +244,7 @@ class Server:
         else:
             wid = self.next_worker_id
             self.next_worker_id += 1
-            w = self.workers[wid] = WorkerRec(wid, addr, epoch, now)
+            w = self.workers[wid] = WorkerRec(wid, addr, epoch, now, self.args)
             self.addr_to_wid[addr] = wid
             self.log.info(f"worker joined from {addr[0]}:{addr[1]} -> worker_id={wid} epoch={epoch}")
         self.send_to(addr, P.INIT_ACK, w.wid, w.epoch, attempt=msg.attempt)
@@ -287,6 +288,7 @@ class Server:
                 self.workers[holder].inflight.discard(tid)
 
         self.sample_rtt(task, w, msg.attempt, now)
+        w.window.on_result(now)
 
         self.send(w, P.ACK_RESULT, tid, msg.attempt)
         n = len(self.ledger)
@@ -304,6 +306,7 @@ class Server:
             if wid == w.wid and att == attempt:
                 task.sampled.add(attempt)
                 w.rtt.sample(now - t)
+                w.window.on_service_time(now - t)
                 return
 
     def handle(self, msg, addr, now):
@@ -370,7 +373,7 @@ class Server:
     def run(self):
         a = self.args
         self.log.info(f"{P.PROTOCOL_NAME} v{P.VERSION} server on UDP {a.host}:{a.port}, {self.total} tasks, "
-                      f"window={a.window}, waiting for {a.min_workers} workers "
+                      f"window={a.window}-{a.max_window}, waiting for {a.min_workers} workers "
                       f"(sim loss={a.sim_loss} delay={a.sim_delay_ms}ms jitter={a.sim_jitter_ms}ms seed={a.seed})")
         deadline = time.time() + a.max_runtime
         while len(self.ledger) < self.total and time.time() < deadline:
@@ -402,6 +405,9 @@ class Server:
             "reassigned_task_count": reassigned,
             "duplicate_results_dropped": self.m["duplicate_results_dropped"],
             "window": self.args.window,
+            "max_window": self.args.max_window,
+            "largest_window_used": max((w.window.largest for w in self.workers.values()), default=0),
+            "fixed_rto": self.args.fixed_rto,
             "seed": self.args.seed,
             "sim_loss": self.args.sim_loss,
             "sim_delay_ms": self.args.sim_delay_ms,
@@ -417,6 +423,7 @@ class Server:
                 str(w.wid): {"addr": f"{w.addr[0]}:{w.addr[1]}", "epoch": w.epoch, "alive": w.alive,
                              "sessions": w.sessions, "tasks_committed": w.committed,
                              "heartbeats": w.heartbeats,
+                             "window": w.window.size,
                              "last_hb_interval_ms": round(w.hb_interval * 1000),
                              "task_srtt_ms": round(w.rtt.srtt * 1000, 2) if w.rtt.srtt else None,
                              "task_rto_ms": round(w.rtt.rto * 1000, 1),
@@ -453,7 +460,9 @@ def parse_args(argv=None):
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--tasks", type=int, default=1000)
     ap.add_argument("--min-workers", type=int, default=4, help="wait for this many workers before dispatching")
-    ap.add_argument("--window", type=int, default=4, help="max outstanding tasks per worker")
+    ap.add_argument("--window", type=int, default=4, help="starting (and smallest) window per worker")
+    ap.add_argument("--max-window", type=int, default=16, help="set equal to --window for a fixed window")
+    ap.add_argument("--fixed-rto", action="store_true", help="comparison runs: always start from a 1 s timeout")
     ap.add_argument("--outdir", default=os.path.join(HERE, "logs"))
     ap.add_argument("--linger", type=float, default=2.0, help="seconds to keep serving after the last commit")
     ap.add_argument("--max-runtime", type=float, default=300.0)

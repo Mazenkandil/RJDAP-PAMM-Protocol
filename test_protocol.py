@@ -159,5 +159,48 @@ class ImpairmentTests(unittest.TestCase):
         self.assertTrue(60 < drops(7) < 140)
 
 
+class TestAdaptiveWindow(unittest.TestCase):
+    def run_link(self, rtt, compute, results=400, high=16):
+        """A worker that is either limited by its window or by its own speed."""
+        w, now = P.AdaptiveWindow(4, high), 0.0
+        for _ in range(results):
+            w.on_service_time(rtt + compute)
+            now += max(compute, (rtt + compute) / w.size)
+            w.on_result(now)
+        return w.size
+
+    def test_fast_link_keeps_the_minimum(self):
+        self.assertEqual(self.run_link(0.0005, 0.02), 4)
+
+    def test_slow_link_grows_to_cover_the_round_trip(self):
+        self.assertIn(self.run_link(0.150, 0.02), (9, 10, 11))
+
+    def test_never_exceeds_the_cap(self):
+        self.assertEqual(self.run_link(1.0, 0.02), 16)
+        self.assertEqual(self.run_link(1.0, 0.02, high=4), 4)
+
+
+class TestSteadyLink(unittest.TestCase):
+    def test_tiny_jitter_is_not_a_spike(self):
+        e, hb = P.RttEstimator(), P.AdaptiveHeartbeat()
+        for i in range(60):
+            r = 0.158 + (0.002 if i % 10 == 0 else 0)
+            hb.on_ack(r, e)
+            e.sample(r)
+        self.assertEqual(hb.interval, P.AdaptiveHeartbeat.I_MAX)
+
+    def test_rto_keeps_a_margin(self):
+        e = P.RttEstimator()
+        for _ in range(100):
+            e.sample(0.180)
+        self.assertAlmostEqual(e.rto, 0.230, places=3)
+
+    def test_fixed_mode_does_not_adapt(self):
+        e, hb = P.RttEstimator(fixed=True), P.AdaptiveHeartbeat(fixed=True)
+        e.sample(0.01)
+        hb.on_miss()
+        self.assertEqual((e.rto, hb.interval), (1.0, 0.5))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
