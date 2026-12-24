@@ -1,0 +1,41 @@
+RJDAP-PAMM - netem command list (Phase 2)
+==========================================
+All experiments run on one host over the loopback interface (IF = lo).
+Server UDP port = 9000. Apply ONE profile, run, then remove it.
+run_experiments.sh / run_experiments.py --mode netem apply and remove these automatically.
+
+Remove any profile (always run between scenarios)
+    sudo tc qdisc del dev lo root
+
+1. Baseline (LAN)
+    (no qdisc)
+
+2. Worker Crash  - hard kill of worker 1 at 25 % progress
+    (no qdisc; the runner sends SIGKILL / TerminateProcess to worker 1)
+
+3. Severe Loss - 10 % loss
+    sudo tc qdisc add dev lo root netem loss 10%
+
+4. Delayed ACKs - 150 ms delay on SERVER OUTBOUND only
+   (prio qdisc + u32 filter so that only datagrams with source port 9000 are delayed;
+    worker -> server traffic is not delayed)
+    sudo tc qdisc add dev lo root handle 1: prio
+    sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay 150ms
+    sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip sport 9000 0xffff flowid 1:3
+
+5. Loss sweep (graph "Network Loss vs Reassignment Count")
+    sudo tc qdisc add dev lo root netem loss 0%  | 2% | 5% | 10% | 15% | 20%
+
+Check what is installed
+    tc qdisc show dev lo
+
+Packet capture (Linux)
+    sudo tcpdump -i lo -U -w capture.pcap udp port 9000
+Packet capture (Windows, Wireshark/Npcap loopback adapter)
+    "C:\Program Files\Wireshark\dumpcap.exe" -i \Device\NPF_Loopback -f "udp port 9000" -F pcap -w capture.pcap
+
+Windows / no-netem equivalent (seeded, application-level, see netsim.py)
+    python run_experiments.py --scenario loss          -> --sim-loss 0.10 on server and workers (egress)
+    python run_experiments.py --scenario delay         -> --sim-delay-ms 150 on the server only (egress)
+  Clumsy (https://jagt.github.io/clumsy/) can be used for manual tests:
+    filter:  udp and (udp.SrcPort == 9000 or udp.DstPort == 9000)   Drop 10 %   /   Lag 150 ms (outbound)
