@@ -180,6 +180,12 @@ class TestAdaptiveWindow(unittest.TestCase):
         self.assertEqual(self.run_link(1.0, 0.02, high=4), 4)
 
 
+class TestDeadTimer(unittest.TestCase):
+    def test_floor_and_scaling(self):
+        self.assertEqual(P.dead_after(0.2), 1.5)
+        self.assertAlmostEqual(P.dead_after(1.0), 3.75)
+
+
 class TestSteadyLink(unittest.TestCase):
     def test_tiny_jitter_is_not_a_spike(self):
         e, hb = P.RttEstimator(), P.AdaptiveHeartbeat()

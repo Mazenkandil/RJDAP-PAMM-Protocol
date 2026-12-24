@@ -195,7 +195,7 @@ class Server:
                 self.release(task, avoid=w.wid)
 
         for w in self.workers.values():
-            if w.alive and w.spoken and now - w.last_seen > P.DEAD_FACTOR * w.hb_interval:
+            if w.alive and w.spoken and now - w.last_seen > P.dead_after(w.hb_interval):
                 self.declare_dead(w, now, "heartbeat timeout")
 
     def declare_dead(self, w, now, why):
@@ -362,13 +362,21 @@ class Server:
             else:
                 self.handle(msg, addr, now)
         now = time.time()
-        if not self.started and sum(w.alive and w.spoken for w in self.workers.values()) >= self.args.min_workers:
-            self.started = True
-            self.log.info("enough workers registered, dispatching")
+        if not self.started:
+            self.check_start(now)
         if self.t_done is None:
             self.check_timers(now)
             self.dispatch_all(now)
         self.reasm.expire(now)
+
+    def check_start(self, now):
+        ready = [w for w in self.workers.values() if w.alive and w.spoken]
+        if len(ready) >= self.args.min_workers:
+            self.started = True
+            self.log.info("enough workers registered, dispatching")
+        elif ready and now - min(w.joined for w in self.workers.values()) > self.args.start_timeout:
+            self.started = True             # don't wait forever for a worker that never made it
+            self.log.info(f"START with only {len(ready)} of {self.args.min_workers} workers")
 
     def run(self):
         a = self.args
@@ -460,6 +468,7 @@ def parse_args(argv=None):
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--tasks", type=int, default=1000)
     ap.add_argument("--min-workers", type=int, default=4, help="wait for this many workers before dispatching")
+    ap.add_argument("--start-timeout", type=float, default=10.0, help="then start with whoever is there")
     ap.add_argument("--window", type=int, default=4, help="starting (and smallest) window per worker")
     ap.add_argument("--max-window", type=int, default=16, help="set equal to --window for a fixed window")
     ap.add_argument("--fixed-rto", action="store_true", help="comparison runs: always start from a 1 s timeout")

@@ -284,6 +284,11 @@ class AdaptiveWindow:
 # The server calls a worker dead after 3 intervals of silence; the extra 1.25
 # covers one interval increase the server may not have heard about yet.
 DEAD_FACTOR = 3 * AdaptiveHeartbeat.GROW
+DEAD_MIN = 1.5          # but never sooner than this: short intervals mean a lossy link
+
+
+def dead_after(interval):
+    return max(DEAD_FACTOR * interval, DEAD_MIN)
 
 
 # The workload: find n in [start, end] with sha256(str(n)) == target.

@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_RESULT_RETX = 6
 RTO_INIT, RTO_MIN, RTO_MAX = 1.0, 0.2, 4.0
 INIT_TRIES = 12
+EXIT_MISSES = 12        # unanswered heartbeats in a row before we believe the server is gone
 
 
 class Worker:
@@ -44,6 +45,7 @@ class Worker:
         self.hb_seq = 0
         self.hb_next = 0.0
         self.hb_last = None
+        self.hb_unanswered = 0
         self.hb_max_gap = 0.0
         self.hb_outstanding = {}            # seq -> send time
         self.hb_changes = 1                 # history entries while the server was still answering
@@ -108,6 +110,7 @@ class Worker:
             msg = self.reasm.add(msg, addr, t_arr)
             if msg is not None:
                 self.last_server_msg = t_arr
+                self.hb_unanswered = 0
                 self.t_arrival = t_arr
                 return msg
 
@@ -206,6 +209,7 @@ class Worker:
             if now - t > max(self.rtt.rto, self.hb.interval):
                 del self.hb_outstanding[seq]
                 self.m["hb_missed"] += 1
+                self.hb_unanswered += 1
                 self.hb.on_miss()
                 self.log.debug(f"HB seq={seq} missed -> interval {self.hb.interval * 1000:.0f} ms")
         if now >= self.hb_next:
@@ -243,7 +247,8 @@ class Worker:
             return 1
         while True:
             now = time.time()
-            if not self.todo and not self.pending and now - self.last_server_msg > self.args.idle_exit:
+            silent = now - self.last_server_msg > self.args.idle_exit and self.hb_unanswered >= EXIT_MISSES
+            if silent and not self.todo and not self.pending:
                 break                                       # server is done (or gone)
             wait = 0 if self.todo else min(max(self.next_timer(now), 0.001), 0.1)
             msg = self.receive(wait)
@@ -312,7 +317,7 @@ def parse_args(argv=None):
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--outdir", default=os.path.join(HERE, "logs"))
     ap.add_argument("--idle-exit", type=float, default=3.0,
-                    help="exit after this many seconds without any server message")
+                    help="exit after this many silent seconds (and 12 unanswered heartbeats)")
     ap.add_argument("--fixed-rto", action="store_true", help="comparison runs: always start from a 1 s timeout")
     ap.add_argument("--fixed-heartbeat", action="store_true", help="comparison runs: stay at 500 ms")
     ap.add_argument("--seed", type=int, default=None, help="seed for the simulated impairments")
