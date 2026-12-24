@@ -232,9 +232,8 @@ def collect(run_dir, params, seed, server_rc, worker_rc, kill_info, args):
         "worker_crashes": sum(1 for rc in surviving_rc.values() if rc != 0),
         "run_dir": os.path.relpath(run_dir, HERE),
     }
-    if kill_info:
-        # label 1 isn't always worker id 1, so look it up in its log
-        row["killed_worker_id"] = killed_worker_id(run_dir)
+    # label 1 isn't always worker id 1, so look it up in its log
+    row["killed_worker_id"] = killed_worker_id(run_dir) if kill_info else ""
     return row
 
 
