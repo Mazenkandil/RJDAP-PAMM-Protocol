@@ -47,7 +47,7 @@ SUMMARY_METRICS = [
     "worker_idle_time_ms", "worker_idle_time_ms_mean", "duplicate_executions", "cached_resends",
     "retransmitted_dispatches", "result_retransmissions", "task_timeouts",
     "workers_declared_dead", "stale_epoch_nacks", "max_attempt", "mean_rtt_ms",
-    "hb_interval_ms_final_mean", "server_datagrams_sent", "largest_window_used",
+    "hb_interval_ms_final_mean", "hb_longest_gap_ms", "server_datagrams_sent", "largest_window_used",
 ]
 
 
@@ -224,6 +224,7 @@ def collect(run_dir, params, seed, server_rc, worker_rc, kill_info, args):
         "largest_window_used": sm["largest_window_used"],
         "mean_rtt_ms": round(statistics.mean(rtts), 2) if rtts else "",
         "hb_interval_ms_final_mean": round(statistics.mean(hbs), 1) if hbs else "",
+        "hb_longest_gap_ms": max((w["hb_longest_gap_ms"] for w in wm.values()), default=""),
         "server_datagrams_sent": c.get("datagrams_sent", 0),
         "kill_progress": kill_info.get("progress", ""),
         "tasks_by_worker": "|".join(f"{k}:{v['tasks_committed']}" for k, v in sm["workers"].items()),

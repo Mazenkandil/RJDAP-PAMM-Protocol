@@ -1,5 +1,5 @@
-RJDAP-PAMM - netem command list (Phase 2)
-==========================================
+RJDAP-PAMM - netem command list
+================================
 All experiments run on one host over the loopback interface (IF = lo).
 Server UDP port = 9000. Apply ONE profile, run, then remove it.
 run_experiments.sh / run_experiments.py --mode netem apply and remove these automatically.

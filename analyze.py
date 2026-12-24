@@ -1,18 +1,32 @@
 """
-Builds results/REPORT.md (min/median/max per scenario) and the SVG graphs in
-results/plots/ from the latest run of each scenario. No matplotlib needed.
+Builds results/REPORT.md (min/median/max per scenario) and the plots in
+results/plots/ from the latest run of each scenario.
 
-Run:  python analyze.py
+Run:  python analyze.py        (plots need matplotlib: pip install matplotlib)
 """
 
 import csv
 import glob
 import os
+import re
 import statistics
+
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+except ImportError:
+    plt = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "results")
 PLOTS = os.path.join(RES, "plots")
+
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
+
+REQUIRED = ["baseline", "crash", "loss", "delay"]
+LABELS = {"baseline": "Baseline", "crash": "Worker crash", "loss": "10% loss", "delay": "150 ms delay"}
 
 TABLE_METRICS = [
     ("total_completion_time_ms", "total_completion_time (ms)"),
@@ -27,6 +41,9 @@ TABLE_METRICS = [
     ("workers_declared_dead", "workers declared dead"),
     ("max_attempt", "max Attempt Number"),
     ("mean_rtt_ms", "mean heartbeat RTT (ms)"),
+    ("hb_interval_ms_final_mean", "final heartbeat interval (ms)"),
+    ("hb_longest_gap_ms", "longest gap between heartbeats (ms)"),
+    ("largest_window_used", "largest window used"),
 ]
 
 
@@ -63,57 +80,139 @@ def fmt(t):
     return " / ".join(f"{v:.0f}" if abs(v) >= 10 or v == int(v) else f"{v:.2f}" for v in t)
 
 
-def svg_plot(path, title, xlabel, ylabel, series, kind="line", xticks=None):
-    """series = [(label, [(x, lo, median, hi), ...])]; draws the median with a min-max bar."""
-    W, H, L, R, T, B = 640, 400, 70, 20, 40, 60
-    pts = [p for _, s in series for p in s]
-    if not pts:
+# --- plots ---
+
+def new_axes(ylabel, xlabel=None, size=(6.5, 3.1)):
+    fig, ax = plt.subplots(figsize=size)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color("#bbbbbb")
+    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.tick_params(length=0, colors=MUTED, labelsize=9)
+    ax.set_ylabel(ylabel, color=MUTED, fontsize=9)
+    if xlabel:
+        ax.set_xlabel(xlabel, color=MUTED, fontsize=9)
+    return fig, ax
+
+
+def save(fig, ax, name, legend=True):
+    if legend:
+        ax.legend(frameon=False, fontsize=9, labelcolor=INK)
+    ax.set_ylim(bottom=0)
+    fig.tight_layout()
+    fig.savefig(os.path.join(PLOTS, name + ".png"), dpi=200)
+    plt.close(fig)
+
+
+def bars(ax, x, stats, color, width, label=None, text=lambda v: f"{v:.1f}"):
+    """Median as the bar, min-max as the whisker."""
+    lo, mid, hi = zip(*stats)
+    ax.bar(x, mid, width, color=color, label=label)
+    ax.errorbar(x, mid, yerr=[[m - l for m, l in zip(mid, lo)], [h - m for h, m in zip(hi, mid)]],
+                fmt="none", ecolor=INK, elinewidth=1, capsize=3)
+    for xi, m, h in zip(x, mid, hi):
+        ax.annotate(text(m), (xi, h), xytext=(0, 4), textcoords="offset points",
+                    ha="center", fontsize=9, color=INK)
+
+
+def sweep_line(ax, xs, stats, color, label):
+    lo, mid, hi = zip(*stats)
+    ax.fill_between(xs, lo, hi, color=color, alpha=0.12, linewidth=0)
+    ax.plot(xs, mid, color=color, linewidth=2, marker="o", markersize=6,
+            markeredgecolor="white", markeredgewidth=1, label=label)
+
+
+def seconds(rows):
+    return tuple(v / 1000 for v in mmm(rows, "total_completion_time_ms"))
+
+
+def plot_sweep(data, sweep):
+    xs = [int(s.split("_")[1]) for s in sweep]
+    get = lambda key: [mmm(data[s][1], key) for s in sweep]
+
+    fig, ax = new_axes("reassigned tasks (of 1000)", "packet loss (%)")
+    sweep_line(ax, xs, get("reassigned_task_count"), BLUE, "measured (line = median, band = min to max)")
+    curve = [x / 2 for x in range(0, 2 * max(xs) + 1)]
+    ax.plot(curve, [1000 * (x / 100) ** 2 for x in curve], color=MUTED, linewidth=1.5,
+            linestyle=(0, (6, 4)), label="1000 × loss²  (DATA lost twice in a row)")
+    save(fig, ax, "loss_vs_reassignment")
+
+    fig, ax = new_axes("completion time (s)", "packet loss (%)")
+    sweep_line(ax, xs, [seconds(data[s][1]) for s in sweep], BLUE, "line = median, band = min to max")
+    save(fig, ax, "loss_vs_completion_time")
+
+    fig, ax = new_axes("count per run", "packet loss (%)")
+    sweep_line(ax, xs, get("result_retransmissions"), BLUE, "results resent by workers")
+    sweep_line(ax, xs, get("retransmitted_dispatches"), ORANGE, "tasks resent by the server")
+    sweep_line(ax, xs, get("duplicate_results_dropped"), AQUA, "duplicate results dropped")
+    save(fig, ax, "loss_vs_duplicates")
+
+
+def plot_comparison(data):
+    names = [s for s in REQUIRED if s in data and f"simple_{s}" in data]
+    if names:
+        fig, ax = new_axes("completion time (s)")
+        x = range(len(names))
+        bars(ax, [i - 0.17 for i in x], [seconds(data[f"simple_{s}"][1]) for s in names], ORANGE, 0.3,
+             "simple version (1 task at a time, fixed timers)")
+        bars(ax, [i + 0.17 for i in x], [seconds(data[s][1]) for s in names], BLUE, 0.3, "RJDAP-PAMM")
+        ax.set_xticks(list(x), [LABELS[s] for s in names])
+        save(fig, ax, "simple_vs_full")
+
+    names = [("simple_delay", "1 task"), ("window4_delay", "fixed 4"), ("delay", "adaptive (4 to 16)")]
+    if all(n in data for n, _ in names):
+        fig, ax = new_axes("completion time (s)", "window per worker, 150 ms delay", size=(5, 2.8))
+        bars(ax, range(3), [seconds(data[n][1]) for n, _ in names], BLUE, 0.4)
+        ax.set_xticks(range(3), [label for _, label in names])
+        save(fig, ax, "window_under_delay", legend=False)
+
+
+def plot_crash(data):
+    """Cumulative commits of one crash run, with the moment of the kill."""
+    if "crash" not in data:
         return
-    xs = [p[0] for p in pts]
-    ymax = max(p[3] for p in pts) or 1
-    ymax *= 1.1
-    xmin, xmax = (min(xs), max(xs)) if kind == "line" else (-0.5, len(xs) - 0.5)
-    if xmax == xmin:
-        xmax += 1
-    sx = lambda x: L + (x - xmin) / (xmax - xmin) * (W - L - R)
-    sy = lambda y: H - B - y / ymax * (H - T - B)
-    colors = ["#2a6fb0", "#d9622b", "#3c9a5f", "#8e5ab5"]
-    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="sans-serif" font-size="12">',
-         f'<rect width="{W}" height="{H}" fill="white"/>',
-         f'<text x="{W / 2}" y="22" text-anchor="middle" font-size="15" font-weight="bold">{title}</text>',
-         f'<line x1="{L}" y1="{H - B}" x2="{W - R}" y2="{H - B}" stroke="#333"/>',
-         f'<line x1="{L}" y1="{T}" x2="{L}" y2="{H - B}" stroke="#333"/>',
-         f'<text x="{W / 2}" y="{H - 15}" text-anchor="middle">{xlabel}</text>',
-         f'<text x="18" y="{H / 2}" text-anchor="middle" transform="rotate(-90 18 {H / 2})">{ylabel}</text>']
-    for i in range(6):
-        y = ymax / 1.1 * i / 5
-        o.append(f'<line x1="{L}" y1="{sy(y):.1f}" x2="{W - R}" y2="{sy(y):.1f}" stroke="#eee"/>')
-        o.append(f'<text x="{L - 6}" y="{sy(y) + 4:.1f}" text-anchor="end">{y:.0f}</text>')
-    if kind == "line":
-        for x in sorted(set(xs)):
-            lab = xticks(x) if xticks else f"{x:g}"
-            o.append(f'<text x="{sx(x):.1f}" y="{H - B + 18}" text-anchor="middle">{lab}</text>')
-    for si, (label, s) in enumerate(series):
-        c = colors[si % len(colors)]
-        if kind == "line":
-            o.append('<polyline fill="none" stroke="%s" stroke-width="2" points="%s"/>'
-                     % (c, " ".join(f"{sx(x):.1f},{sy(m):.1f}" for x, _, m, _ in s)))
-        for i, (x, lo, m, hi) in enumerate(s):
-            X = sx(x) if kind == "line" else sx(i)
-            if kind == "bar":
-                o.append(f'<rect x="{X - 30:.1f}" y="{sy(m):.1f}" width="60" height="{sy(0) - sy(m):.1f}" fill="{c}" opacity="0.8"/>')
-                o.append(f'<text x="{X:.1f}" y="{H - B + 18}" text-anchor="middle">{x}</text>')
-            o.append(f'<line x1="{X:.1f}" y1="{sy(lo):.1f}" x2="{X:.1f}" y2="{sy(hi):.1f}" stroke="#222"/>')
-            for yy in (lo, hi):
-                o.append(f'<line x1="{X - 5:.1f}" y1="{sy(yy):.1f}" x2="{X + 5:.1f}" y2="{sy(yy):.1f}" stroke="#222"/>')
-            o.append(f'<circle cx="{X:.1f}" cy="{sy(m):.1f}" r="3.5" fill="{c}"/>')
-            o.append(f'<text x="{X + 7:.1f}" y="{sy(m) - 6:.1f}" font-size="10">{m:.0f}</text>')
-        if kind == "line" and len(series) > 1:
-            o.append(f'<text x="{W - R - 150}" y="{T + 15 + 15 * si}" fill="{c}">- {label}</text>')
-    o.append(f'<text x="{W - R}" y="{H - 2}" text-anchor="end" font-size="9" fill="#777">'
-             f'dot = median, bar = min..max over runs</text></svg>')
-    with open(path, "w") as f:
-        f.write("\n".join(o))
+    run = os.path.join(os.path.dirname(data["crash"][0]), "run1")
+    with open(os.path.join(run, "tasks.csv"), newline="") as f:
+        rows = list(csv.DictReader(f))
+    commits = sorted(float(r["commit_ms"]) / 1000 for r in rows)
+    moved = [float(r["commit_ms"]) / 1000 for r in rows if r["reassigned"] == "1"]
+    kill = commits[249]
+    fig, ax = new_axes("tasks completed", "time since first dispatch (s)")
+    ax.plot(commits, range(1, len(commits) + 1), color=BLUE, linewidth=2, label="tasks completed")
+    ax.plot(moved, [sum(c <= t for c in commits) for t in moved], "o", color=ORANGE, markersize=8,
+            markeredgecolor="white", label=f"the {len(moved)} reassigned tasks")
+    ax.axvline(kill, color=MUTED, linewidth=1.5, linestyle=(0, (6, 4)))
+    ax.annotate("worker 1 killed", (kill, 900), xytext=(6, 0), textcoords="offset points",
+                fontsize=9, color=INK)
+    ax.legend(frameon=False, fontsize=9, loc="lower right")
+    save(fig, ax, "crash_timeline", legend=False)
+
+
+def interval_steps(run):
+    """(time, interval) steps of worker 1, up to its last answered heartbeat."""
+    t0, last, pts = None, 0, [(0.0, 500)]
+    with open(os.path.join(run, "worker_1.log"), encoding="utf-8") as f:
+        for line in f:
+            t = float(line.split()[0])
+            t0 = t0 or t
+            if "RECV HEARTBEAT_ACK" in line:
+                last = t - t0
+            m = re.search(r"HB interval \d+ -> (\d+) ms|HB seq=\d+ missed -> interval (\d+) ms", line)
+            if m:
+                pts.append((t - t0, int(m[1] or m[2])))
+    pts = [p for p in pts if p[0] <= last]
+    return pts + [(last, pts[-1][1])]
+
+
+def plot_heartbeat(data):
+    fig, ax = new_axes("heartbeat interval (ms)", "time since start (s)")
+    for name, color in (("delay", BLUE), ("loss", ORANGE)):
+        if name in data:
+            pts = interval_steps(os.path.join(os.path.dirname(data[name][0]), "run1"))
+            ax.step(*zip(*pts), where="post", color=color, linewidth=2, label=LABELS[name])
+    ax.set_ylim(top=1100)
+    save(fig, ax, "heartbeat_interval")
 
 
 def main():
@@ -121,61 +220,42 @@ def main():
     if not data:
         raise SystemExit("no results/*/runs.csv found - run run_experiments.py first")
     os.makedirs(PLOTS, exist_ok=True)
-    md = ["# RJDAP-PAMM Phase 2 - measured results", "",
-          "Each cell is **min / median / max** over the runs of that scenario "
-          "(`results/<stamp>_<scenario>_seed<seed>/runs.csv`).", ""]
+    sweep = sorted(s for s in data if s.startswith("loss_"))
+    groups = [("Required scenarios", [s for s in REQUIRED if s in data]),
+              ("Loss sweep", sweep),
+              ("Comparison with the simple version", [s for s in data if s.startswith(("simple_", "window4_"))])]
 
-    order = [s for s in ["baseline", "crash", "loss", "delay"] if s in data]
-    order += sorted(s for s in data if s.startswith("loss_"))
-    md.append("| metric | " + " | ".join(order) + " |")
-    md.append("|---|" + "---|" * len(order))
-    md.append("| runs | " + " | ".join(str(len(data[s][1])) for s in order) + " |")
-    for key, label in TABLE_METRICS:
-        md.append(f"| {label} | " + " | ".join(fmt(mmm(data[s][1], key)) for s in order) + " |")
-    md.append("")
-    md.append("## Acceptance verdicts")
-    for s in order:
-        acc = os.path.join(os.path.dirname(data[s][0]), "acceptance.txt")
-        if os.path.exists(acc):
-            with open(acc) as f:
-                verdict = [l for l in f if l.startswith("OVERALL")]
-            md.append(f"- **{s}**: {verdict[0].split(':', 1)[1].strip() if verdict else '?'} "
-                      f"(`{os.path.relpath(acc, HERE)}`)")
-    md.append("")
+    md = ["# RJDAP-PAMM - measured results", "",
+          "Each cell is **min / median / max** over the runs of that scenario.", ""]
+    for title, names in groups:
+        if not names:
+            continue
+        md += [f"## {title}", "", "| metric | " + " | ".join(names) + " |", "|---|" + "---|" * len(names),
+               "| runs | " + " | ".join(str(len(data[s][1])) for s in names) + " |"]
+        md += [f"| {label} | " + " | ".join(fmt(mmm(data[s][1], key)) for s in names) + " |"
+               for key, label in TABLE_METRICS]
+        md.append("")
 
-    sweep = sorted((s for s in data if s.startswith("loss_")), key=lambda s: int(s.split("_")[1]))
-    if sweep:
-        def series(key):
-            pts = []
-            for s in sweep:
-                t = mmm(data[s][1], key)
-                if t:
-                    pts.append((int(s.split("_")[1]), *t))
-            return pts
-        pct = lambda x: f"{x:g}%"
-        svg_plot(os.path.join(PLOTS, "loss_vs_reassignment.svg"), "Network Loss vs Reassignment Count",
-                 "netem loss (%)", "reassigned_task_count", [("reassigned", series("reassigned_task_count"))], xticks=pct)
-        svg_plot(os.path.join(PLOTS, "loss_vs_completion_time.svg"), "Network Loss vs Total Completion Time",
-                 "netem loss (%)", "total_completion_time (ms)", [("time", series("total_completion_time_ms"))], xticks=pct)
-        svg_plot(os.path.join(PLOTS, "loss_vs_duplicates.svg"), "Network Loss vs Duplicate Results Dropped",
-                 "netem loss (%)", "count", [("duplicate_results_dropped", series("duplicate_results_dropped")),
-                                             ("TASK_RESULT retransmissions", series("result_retransmissions")),
-                                             ("DATA retransmissions", series("retransmitted_dispatches"))], xticks=pct)
-        md += ["## Loss sweep", "", "![](plots/loss_vs_reassignment.svg)", "",
-               "![](plots/loss_vs_completion_time.svg)", "", "![](plots/loss_vs_duplicates.svg)", ""]
-    bars = [(s, *mmm(data[s][1], "total_completion_time_ms")) for s in order[:4]]
-    svg_plot(os.path.join(PLOTS, "scenario_completion_time.svg"), "Total completion time per scenario (1000 tasks)",
-             "scenario", "ms", [("time", bars)], kind="bar")
-    idle = [(s, *mmm(data[s][1], "worker_idle_time_ms_mean")) for s in order[:4]]
-    svg_plot(os.path.join(PLOTS, "scenario_worker_idle.svg"), "Mean worker idle time per scenario",
-             "scenario", "ms", [("idle", idle)], kind="bar")
-    md += ["## Required scenarios", "", "![](plots/scenario_completion_time.svg)", "",
-           "![](plots/scenario_worker_idle.svg)", ""]
+    md.append("## Acceptance")
+    for name, (path, _) in data.items():
+        with open(os.path.join(os.path.dirname(path), "acceptance.txt")) as f:
+            verdict = next((l.split(":", 1)[1].strip() for l in f if l.startswith("OVERALL")), "?")
+        md.append(f"- **{name}**: {verdict}")
 
-    with open(os.path.join(RES, "REPORT.md"), "w") as f:
+    if plt:
+        if sweep:
+            plot_sweep(data, sweep)
+        plot_comparison(data)
+        plot_crash(data)
+        plot_heartbeat(data)
+        md += ["", "## Plots", ""] + [f"![](plots/{os.path.basename(p)})\n"
+                                      for p in sorted(glob.glob(os.path.join(PLOTS, "*.png")))]
+    else:
+        print("matplotlib not found: tables only")
+
+    with open(os.path.join(RES, "REPORT.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")
-    print("\n".join(md))
-    print(f"\nwrote {os.path.join(RES, 'REPORT.md')} and {PLOTS}")
+    print("wrote", os.path.join("results", "REPORT.md"), "and" if plt else "without", "plots")
 
 
 if __name__ == "__main__":

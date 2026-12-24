@@ -19,7 +19,7 @@ LUA = os.path.join(HERE, "rjdap.lua")
 
 
 def run_dir(scenario, run=1):
-    dirs = sorted(glob.glob(os.path.join(RES, f"*_{scenario}_seed*")))
+    dirs = sorted(glob.glob(os.path.join(RES, f"????????-??????_{scenario}_seed*")))
     return os.path.join(dirs[-1], f"run{run}") if dirs else None
 
 

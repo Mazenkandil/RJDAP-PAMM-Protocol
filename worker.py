@@ -43,9 +43,12 @@ class Worker:
         self.hb = P.AdaptiveHeartbeat(args.fixed_heartbeat)
         self.hb_seq = 0
         self.hb_next = 0.0
+        self.hb_last = None
+        self.hb_max_gap = 0.0
         self.hb_outstanding = {}            # seq -> send time
         self.hb_changes = 1                 # history entries while the server was still answering
         self.cache = {}                     # task_id -> result payload
+        self.todo = collections.deque()     # tasks received but not started
         self.pending = {}                   # results still waiting for an ACK
         self.reasm = P.Reassembler()
         self.m = collections.Counter()
@@ -210,6 +213,8 @@ class Worker:
             self.hb_outstanding[self.hb_seq] = now
             self.send(P.HEARTBEAT, 0, self.hb_seq, P.pack_heartbeat(self.hb.interval * 1000))
             self.m["hb_sent"] += 1
+            self.hb_max_gap = max(self.hb_max_gap, now - (self.hb_last or now))
+            self.hb_last = now
             self.hb_next = now + self.hb.interval
         for tid, p in list(self.pending.items()):
             if now - p["sent"] < self.rtt.backoff(p["retx"]):
@@ -238,24 +243,25 @@ class Worker:
             return 1
         while True:
             now = time.time()
-            if not self.pending and now - self.last_server_msg > self.args.idle_exit:
+            if not self.todo and not self.pending and now - self.last_server_msg > self.args.idle_exit:
                 break                                       # server is done (or gone)
-            msg = self.receive(min(max(self.next_timer(now), 0.001), 0.1))
+            wait = 0 if self.todo else min(max(self.next_timer(now), 0.001), 0.1)
+            msg = self.receive(wait)
             while msg is not None:              # handle everything queued before timers
-                now = time.time()
                 if msg.msg_type == P.DATA:
-                    self.on_data(msg, now)
+                    self.todo.append(msg)
                 elif msg.msg_type == P.ACK_RESULT:
                     self.on_ack_result(msg)
                 elif msg.msg_type == P.HEARTBEAT_ACK:
-                    self.on_hb_ack(msg, now)
+                    self.on_hb_ack(msg, time.time())
                 elif msg.msg_type == P.TASK_NACK:
                     self.on_nack(msg)
                 elif msg.msg_type == P.INIT_ACK:
                     self.m["late_init_ack"] += 1
                 msg = self.receive(0) if not self.rxq.empty() else None
-            now = time.time()
-            self.timers(now)
+            self.timers(time.time())
+            if self.todo:                       # one task per round, so heartbeats stay on time
+                self.on_data(self.todo.popleft(), time.time())
         self.log.info("server silent, no results outstanding: exiting")
         self.write_metrics()
         self._stop.set()
@@ -286,6 +292,7 @@ class Worker:
             "hb_interval_ms_history": intervals,
             "hb_interval_ms_min": min(intervals),
             "hb_interval_ms_max": max(intervals),
+            "hb_longest_gap_ms": round(self.hb_max_gap * 1000),
             "hb_interval_ms_final": intervals[-1],
             "sim_dropped": getattr(self.sock, "dropped", 0),
             "counters": dict(self.m),
