@@ -21,7 +21,7 @@ RUN
   python run_baseline.py                               one baseline run
   python run_experiments.py --scenario all --runs 5    all 75 runs (~35 min)
   python analyze.py                                    tables and graphs
-  python stress_test.py                                30 heavy-loss runs (~4 min)
+  python stress_test.py                                30 heavy-loss runs (~2 min)
   python make_evidence.py                              pcap/log excerpts (needs tshark)
 
   One scenario:  python run_experiments.py --scenario NAME   (names are listed below)

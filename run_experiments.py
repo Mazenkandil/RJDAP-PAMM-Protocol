@@ -166,7 +166,7 @@ def run_once(params, run_dir, seed, args, capture_tool):
     worker_rc = {}
     for i, w in workers.items():
         try:
-            worker_rc[i] = w.wait(timeout=20)
+            worker_rc[i] = w.wait(timeout=60)        # 12 unanswered INITs take 43 s
         except subprocess.TimeoutExpired:
             w.kill()
             worker_rc[i] = -999
