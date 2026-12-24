@@ -67,6 +67,8 @@ def num(v):
 
 
 def mmm(rows, key):
+    if key == "duplicate_executions":       # unknown when a worker was killed before reporting
+        rows = [r for r in rows if num(r["executions_reported"]) >= num(r["tasks_committed"])]
     vals = [num(r.get(key)) for r in rows]
     vals = [v for v in vals if v is not None]
     if not vals:
@@ -97,8 +99,9 @@ def new_axes(ylabel, xlabel=None, size=(6.5, 3.1)):
 
 
 def save(fig, ax, name, legend=True):
-    if legend:
-        ax.legend(frameon=False, fontsize=9, labelcolor=INK)
+    if legend:                      # above the plot, so it never covers data
+        ax.legend(frameon=False, fontsize=9, labelcolor=INK, ncol=3, loc="lower left",
+                  bbox_to_anchor=(-0.02, 1.0), columnspacing=1.5, handlelength=1.8)
     ax.set_ylim(bottom=0)
     fig.tight_layout()
     fig.savefig(os.path.join(PLOTS, name + ".png"), dpi=200)
@@ -119,6 +122,7 @@ def bars(ax, x, stats, color, width, label=None, text=lambda v: f"{v:.1f}"):
 def sweep_line(ax, xs, stats, color, label):
     lo, mid, hi = zip(*stats)
     ax.fill_between(xs, lo, hi, color=color, alpha=0.12, linewidth=0)
+    ax.set_xticks(xs)
     ax.plot(xs, mid, color=color, linewidth=2, marker="o", markersize=6,
             markeredgecolor="white", markeredgewidth=1, label=label)
 
@@ -132,20 +136,20 @@ def plot_sweep(data, sweep):
     get = lambda key: [mmm(data[s][1], key) for s in sweep]
 
     fig, ax = new_axes("reassigned tasks (of 1000)", "packet loss (%)")
-    sweep_line(ax, xs, get("reassigned_task_count"), BLUE, "measured (line = median, band = min to max)")
+    sweep_line(ax, xs, get("reassigned_task_count"), BLUE, "measured median (band: min to max)")
     curve = [x / 2 for x in range(0, 2 * max(xs) + 1)]
     ax.plot(curve, [1000 * (x / 100) ** 2 for x in curve], color=MUTED, linewidth=1.5,
-            linestyle=(0, (6, 4)), label="1000 × loss²  (DATA lost twice in a row)")
+            linestyle=(0, (6, 4)), label="predicted: 1000 × loss²")
     save(fig, ax, "loss_vs_reassignment")
 
     fig, ax = new_axes("completion time (s)", "packet loss (%)")
-    sweep_line(ax, xs, [seconds(data[s][1]) for s in sweep], BLUE, "line = median, band = min to max")
+    sweep_line(ax, xs, [seconds(data[s][1]) for s in sweep], BLUE, "median (band: min to max)")
     save(fig, ax, "loss_vs_completion_time")
 
     fig, ax = new_axes("count per run", "packet loss (%)")
-    sweep_line(ax, xs, get("result_retransmissions"), BLUE, "results resent by workers")
-    sweep_line(ax, xs, get("retransmitted_dispatches"), ORANGE, "tasks resent by the server")
-    sweep_line(ax, xs, get("duplicate_results_dropped"), AQUA, "duplicate results dropped")
+    sweep_line(ax, xs, get("result_retransmissions"), BLUE, "results resent")
+    sweep_line(ax, xs, get("retransmitted_dispatches"), ORANGE, "tasks resent")
+    sweep_line(ax, xs, get("duplicate_results_dropped"), AQUA, "duplicates dropped")
     save(fig, ax, "loss_vs_duplicates")
 
 
@@ -211,7 +215,7 @@ def plot_heartbeat(data):
         if name in data:
             pts = interval_steps(os.path.join(os.path.dirname(data[name][0]), "run1"))
             ax.step(*zip(*pts), where="post", color=color, linewidth=2, label=LABELS[name])
-    ax.set_ylim(top=1100)
+    ax.set_ylim(top=1050)
     save(fig, ax, "heartbeat_interval")
 
 

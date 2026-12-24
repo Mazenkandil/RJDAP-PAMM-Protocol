@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # run_experiments.sh - Linux test bed: REAL netem on the loopback interface + tcpdump pcaps.
 #
-#   ./run_experiments.sh                 # all 4 required scenarios + loss sweep, 5 runs each
-#   ./run_experiments.sh loss            # one scenario: baseline | crash | loss | delay | loss_sweep
+#   ./run_experiments.sh                 # every scenario, 5 runs each
+#   ./run_experiments.sh loss            # one scenario: baseline | crash | loss | delay | loss_sweep | compare
 #   ./run_experiments.sh delay --runs 3  # extra options are passed to run_experiments.py
 #
 # Needs: python3 (>= 3.8), iproute2 (tc), tcpdump, sudo.

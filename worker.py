@@ -1,5 +1,5 @@
 """
-RJDAP-PAMM worker (Phase 2).
+RJDAP-PAMM worker.
 
 Registers, heartbeats, computes tasks and resends each result until it's ACKed
 (at most 6 times). Results are cached, so a repeated DATA is never recomputed.
@@ -310,13 +310,13 @@ class Worker:
 
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description="RJDAP-PAMM Phase 2 worker")
+    ap = argparse.ArgumentParser(description="RJDAP-PAMM worker")
     ap.add_argument("--label", default=str(os.getpid()),
                     help="name used ONLY for the log file; the protocol Worker ID is assigned by the server")
     ap.add_argument("--server", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--outdir", default=os.path.join(HERE, "logs"))
-    ap.add_argument("--idle-exit", type=float, default=3.0,
+    ap.add_argument("--idle-exit", type=float, default=2.5,
                     help="exit after this many silent seconds (and 12 unanswered heartbeats)")
     ap.add_argument("--fixed-rto", action="store_true", help="comparison runs: always start from a 1 s timeout")
     ap.add_argument("--fixed-heartbeat", action="store_true", help="comparison runs: stay at 500 ms")

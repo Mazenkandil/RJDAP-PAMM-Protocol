@@ -1,5 +1,5 @@
 """
-Runs the Phase 2 test scenarios: 1 server + 4 workers per run, N runs each,
+Runs the test scenarios: 1 server + 4 workers per run, N runs each,
 with pcap capture, metrics collection and automatic acceptance checks.
 
   baseline | crash | loss | delay | loss_sweep | compare | all
@@ -209,8 +209,8 @@ def collect(run_dir, params, seed, server_rc, worker_rc, kill_info, args):
         "worker_idle_time_ms": round(sum(idle), 1),
         "worker_idle_time_ms_mean": round(statistics.mean(idle), 1) if idle else "",
         "executions_reported": executions,
-        # n/a for crash runs: the killed worker never writes its counts
-        "duplicate_executions": executions - sm["tasks_committed"] if not kill_info else "",
+        # n/a if a worker was killed: it never writes its counts
+        "duplicate_executions": executions - sm["tasks_committed"] if len(wm) == len(worker_rc) else "",
         "cached_resends": sum(w["cached_resends"] for w in wm.values()),
         "retransmitted_dispatches": c.get("retransmitted_dispatches", 0),
         "result_retransmissions": sum(w["result_retransmissions"] for w in wm.values()),

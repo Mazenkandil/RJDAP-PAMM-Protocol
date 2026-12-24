@@ -1,5 +1,5 @@
 """
-RJDAP-PAMM Command Hub (Phase 2).
+RJDAP-PAMM Command Hub.
 
 Registers workers, hands out tasks (window of 4-16 per worker), retransmits or
 reassigns on timeout, and commits each result exactly once. See RFC sections 4-5.
@@ -463,7 +463,7 @@ class Server:
 
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description="RJDAP-PAMM Phase 2 Command Hub")
+    ap = argparse.ArgumentParser(description="RJDAP-PAMM Command Hub")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=9000)
     ap.add_argument("--tasks", type=int, default=1000)
