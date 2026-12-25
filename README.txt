@@ -41,7 +41,7 @@ FILES
   rjdap.lua                 Wireshark dissector (wireshark -X lua_script:rjdap.lua x.pcap)
   netem_commands.txt        exact netem commands per scenario
 
-  docs/                     Mini-RFC, technical report, slides, demo script
+  docs/                     Mini-RFC, technical report, slides
   results/                  raw data: logs, pcaps, CSVs, REPORT.md, plots
   evidence/                 short pcap and log excerpts
   phase1/  phase2/          what we handed in for the earlier phases
