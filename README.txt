@@ -2,7 +2,7 @@ RJDAP-PAMM v1.0 - Reliable Job Dispatch & Aggregation Protocol
 ==============================================================
 Team: Peter Ashraf Selim Dawoud (24P0234), Ali Mohamed Abdalla Khalil (24P0221),
       Marwan Ashraf Attia (24P0101), Mazen Mohamed Kandil (24P0423)
-Demo video: <paste link here, access = "anyone with the link can view">
+Demo video: https://drive.google.com/drive/folders/1k0XniqQPpphF4DgI2Mb_emjOE3sOcKZ0?usp=sharing
 
 A Command Hub hands out 1000 hash-search tasks to 4+ workers over UDP and
 registers every result exactly once, even with loss, delay or crashed workers.
