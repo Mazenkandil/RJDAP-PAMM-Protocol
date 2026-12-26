@@ -41,10 +41,8 @@ FILES
   rjdap.lua                 Wireshark dissector (wireshark -X lua_script:rjdap.lua x.pcap)
   netem_commands.txt        exact netem commands per scenario
 
-  docs/                     Mini-RFC, technical report, slides
-  results/                  raw data: logs, pcaps, CSVs, REPORT.md, plots
-  evidence/                 short pcap and log excerpts
-  phase1/  phase2/          what we handed in for the earlier phases
+  This repository has the code only. results/ and evidence/ are created when you run
+  the scripts. The documents and our measured data are in the course submission.
 
 SCENARIOS (pass/fail is written to results/<run>/acceptance.txt)
   baseline  no impairment               1000/1000 done, no duplicate executions
